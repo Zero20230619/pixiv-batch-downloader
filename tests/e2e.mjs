@@ -1,8 +1,9 @@
 /**
  * 端到端测试：用本地 HTTPS 服务器模拟 Pixiv，加载真实扩展并验证：
  *   - 作品页自动注入面板并读取页数；
- *   - 点击下载后，21 张图片全部保存到「下载/作品ID/」；
+ *   - 点击下载后，21 张原图全部保存到「下载/作品ID/」；
  *   - 图片请求带有正确的 Referer（通过 DNR 注入）；
+ *   - 原图请求确实走 /img-original/，且能并行下载；
  *   - Pixiv SPA 切换作品时面板能自动更新。
  *
  * 运行：node tests/e2e.mjs
@@ -39,9 +40,16 @@ const jpeg = Buffer.from(
 );
 
 const requests = [];
+let activeImageRequests = 0;
+let maxActiveImageRequests = 0;
+let maxActiveNormalImageRequests = 0;
 
-function imageUrl(artworkId, pageIndex) {
+function masterImageUrl(artworkId, pageIndex) {
   return `https://i.pximg.net/img-master/img/2025/12/07/00/00/00/${artworkId}_p${pageIndex}_master1200.jpg`;
+}
+
+function originalImageUrl(artworkId, pageIndex) {
+  return `https://i.pximg.net/img-original/img/2025/12/07/00/00/00/${artworkId}_p${pageIndex}.jpg`;
 }
 
 function pageHtml(artworkId) {
@@ -97,9 +105,9 @@ const server = https.createServer(
       }
       const body = Array.from({ length: count }, (_, index) => ({
         urls: {
-          regular: imageUrl(id, index),
-          original: imageUrl(id, index),
-          small: imageUrl(id, index)
+          regular: masterImageUrl(id, index),
+          original: originalImageUrl(id, index),
+          small: masterImageUrl(id, index)
         },
         width: 1200,
         height: 1200
@@ -109,22 +117,33 @@ const server = https.createServer(
       return;
     }
 
-    if (url.pathname.startsWith('/img-master/')) {
-      // 给取消测试留出足够时间。
-      if (url.pathname.includes('150315641')) {
-        await delay(500);
+    if (url.pathname.startsWith('/img-original/')) {
+      activeImageRequests += 1;
+      maxActiveImageRequests = Math.max(maxActiveImageRequests, activeImageRequests);
+      if (!url.pathname.includes('150315641')) {
+        maxActiveNormalImageRequests = Math.max(
+          maxActiveNormalImageRequests,
+          activeImageRequests
+        );
       }
-      if (req.headers.referer !== 'https://www.pixiv.net/') {
-        res.writeHead(403, { 'content-type': 'text/plain' });
-        res.end('bad referer');
-        return;
+      try {
+        // 给取消测试留出足够时间；其他图片延迟一小段，便于验证并行请求。
+        await delay(url.pathname.includes('150315641') ? 1500 : 150);
+
+        if (req.headers.referer !== 'https://www.pixiv.net/') {
+          res.writeHead(403, { 'content-type': 'text/plain' });
+          res.end('bad referer');
+          return;
+        }
+        res.writeHead(200, {
+          'content-type': 'image/jpeg',
+          'content-length': jpeg.length,
+          'cache-control': 'no-store'
+        });
+        res.end(jpeg);
+      } finally {
+        activeImageRequests -= 1;
       }
-      res.writeHead(200, {
-        'content-type': 'image/jpeg',
-        'content-length': jpeg.length,
-        'cache-control': 'no-store'
-      });
-      res.end(jpeg);
       return;
     }
 
@@ -361,10 +380,13 @@ async function startAndCancel(cdp, artworkId, count) {
 
   await waitFor(async () => {
     const panel = await readPanel(cdp);
-    return panel && panel.status.includes('正在下载') ? panel : null;
+    return panel &&
+      (panel.status.includes('正在并行下载') || panel.status.includes('正在下载'))
+      ? panel
+      : null;
   }, '下载开始后出现进度');
 
-  await delay(750);
+  await delay(250);
 
   const cancelClicked = await evaluate(
     cdp,
@@ -412,7 +434,7 @@ async function verifyFiles(artworkId, count) {
   const names = (await fs.readdir(folder)).sort();
   const expected = Array.from(
     { length: count },
-    (_, index) => `${artworkId}_p${index}_master1200.jpg`
+    (_, index) => `${artworkId}_p${index}.jpg`
   ).sort();
   assert(
     JSON.stringify(names) === JSON.stringify(expected),
@@ -484,14 +506,28 @@ try {
 
   const imageRequests = requests.filter(
     (request) =>
-      request.path.startsWith('/img-master/') && !request.path.includes('150315641')
+      request.path.startsWith('/img-original/') && !request.path.includes('150315641')
   );
-  assert(imageRequests.length === 24, `完整下载的图片请求数应为 24，实际 ${imageRequests.length}`);
+  assert(imageRequests.length === 24, `完整下载的原图请求数应为 24，实际 ${imageRequests.length}`);
   const badReferers = imageRequests.filter(
     (request) => request.referer !== 'https://www.pixiv.net/'
   );
   assert(badReferers.length === 0, `有 ${badReferers.length} 个图片请求的 Referer 不正确`);
-  console.log('✓ 24 个图片请求均携带正确的 Pixiv Referer');
+  console.log('✓ 24 个原图请求均携带正确的 Pixiv Referer');
+
+  const masterRequests = requests.filter((request) =>
+    request.path.startsWith('/img-master/')
+  );
+  assert(masterRequests.length === 0, '不应下载 master1200 图片');
+  console.log('✓ 下载的是 /img-original/ 原图，而非 master1200');
+
+  assert(
+    maxActiveNormalImageRequests >= 3,
+    `应当并行下载，实际最大并发只有 ${maxActiveNormalImageRequests}`
+  );
+  console.log(
+    `✓ 原图并行下载生效（最大并发 ${maxActiveImageRequests}，普通下载 ${maxActiveNormalImageRequests}）`
+  );
 
   const apiRequests = requests.filter((request) => request.path.includes('/ajax/illust/'));
   assert(apiRequests.length >= 2, `作品接口至少应请求 2 次，实际 ${apiRequests.length}`);

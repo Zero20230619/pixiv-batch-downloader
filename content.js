@@ -584,7 +584,7 @@
     if (!els.subtitle || !els.folderLabel) return;
     const id = state.artworkId;
     if (!id) return;
-    els.subtitle.textContent = `作品 ${id}`;
+    els.subtitle.textContent = `作品 ${id} · 原图`;
     els.folderLabel.textContent = `下载 / ${id}`;
   }
 
@@ -614,8 +614,8 @@
     showCancel(false);
     renderFailures([], 0);
     setBadge(`${count} 页`, 'ready');
-    setPrimary(`下载全部 ${count} 张`, false);
-    setStatus(`已读取 ${count} 页，点击下方按钮开始下载。`, 'normal');
+    setPrimary(`下载全部 ${count} 张原图`, false);
+    setStatus(`已读取 ${count} 页原图，点击下方按钮开始下载。`, 'normal');
     updateRouteLabels();
   }
 
@@ -628,7 +628,7 @@
     showCancel(true);
     setProgress(0, count);
     renderFailures([], 0);
-    setStatus('正在准备下载…', 'normal');
+    setStatus('正在准备并行下载原图…', 'normal');
   }
 
   function renderProgress(message) {
@@ -636,7 +636,7 @@
     const completed = message.completed || 0;
     const failed = message.failed || 0;
     const done = completed + failed;
-    const current = Math.min(message.current || done + 1, total);
+    const active = Number.isFinite(message.active) ? message.active : 0;
 
     state.phase = 'downloading';
     setBusy(true);
@@ -647,11 +647,20 @@
 
     if (done >= total) {
       setStatus(`已完成 ${total}/${total}，正在收尾…`, 'normal');
-    } else if (done >= current) {
-      setStatus(`已完成 ${done}/${total}，继续下一张…`, 'normal');
-    } else {
+    } else if (active > 0) {
+      const latest = message.filename
+        ? `，最近完成：${truncate(message.filename, 26)}`
+        : '';
+      setStatus(
+        `已完成 ${done}/${total}，正在并行下载 ${active} 张原图${latest}`,
+        'normal'
+      );
+    } else if (message.current) {
+      const current = Math.min(message.current, total);
       const filename = message.filename ? `：${truncate(message.filename, 30)}` : '';
       setStatus(`正在下载 ${current}/${total}${filename}`, 'normal');
+    } else {
+      setStatus(`已完成 ${done}/${total}，继续下载…`, 'normal');
     }
   }
 
@@ -686,7 +695,7 @@
 
     setBadge(`${total} 张完成`, 'success');
     setStatus(
-      `全部完成：${total} 个文件已保存到「下载 / ${state.artworkId}」。`,
+      `全部完成：${total} 张原图已保存到「下载 / ${state.artworkId}」。`,
       'success'
     );
     setPrimary('再次下载全部', false);
@@ -748,7 +757,8 @@
     }
 
     const urls = pages.map((page, index) => {
-      const url = page?.urls?.regular || page?.urls?.original;
+      // v1.1.0 起默认下载原图；极少数作品没有 original 时回退到 1200px。
+      const url = page?.urls?.original || page?.urls?.regular;
       if (typeof url !== 'string' || !url) {
         throw new Error(`作品信息不完整：第 ${index + 1} 页缺少图片地址`);
       }

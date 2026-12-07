@@ -1,8 +1,8 @@
 {
   "name": "pixiv-batch-downloader",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
-  "description": "Microsoft Edge extension to download all illustrations of a Pixiv artwork.",
+  "description": "Microsoft Edge extension to download all original illustrations of a Pixiv artwork.",
   "scripts": {
     "test": "node tests/e2e.mjs"
   }

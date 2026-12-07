@@ -13,7 +13,8 @@
 
 const PIXIV_REFERER = 'https://www.pixiv.net/';
 const MAX_PAGES = 500;
-const DOWNLOAD_TIMEOUT_MS = 120_000;
+const DOWNLOAD_TIMEOUT_MS = 180_000;
+const DOWNLOAD_CONCURRENCY = 6;
 const RULE_ID = 1;
 
 /** @type {Map<number, Job>} tabId -> 当前任务 */
@@ -133,10 +134,6 @@ function revokeBlobUrl(url) {
 /* 工具函数                                                            */
 /* ------------------------------------------------------------------ */
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
 function sanitizeFilename(name) {
   return String(name)
     .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
@@ -155,7 +152,7 @@ function buildFilename(url, artworkId, pageIndex) {
 
   const safe = sanitizeFilename(basename);
   if (!safe || safe === '.' || safe === '..' || !/\.[a-z0-9]{2,5}$/i.test(safe)) {
-    return `${artworkId}_p${pageIndex}_master1200.jpg`;
+    return `${artworkId}_p${pageIndex}.jpg`;
   }
   return safe;
 }
@@ -279,63 +276,75 @@ function sendDone(job, extra) {
 async function runJob(job) {
   let completed = 0;
   let failed = 0;
+  let active = 0;
+  let nextIndex = 0;
   const failures = [];
 
   try {
     await ensureNetworkRules();
 
-    for (let index = 0; index < job.urls.length; index += 1) {
-      if (job.cancelled) break;
+    const workerCount = Math.min(DOWNLOAD_CONCURRENCY, job.urls.length);
 
-      const url = job.urls[index];
-      const filename = buildFilename(url, job.artworkId, index);
-      let blobUrl = '';
+    // 先告诉页面会并行下载多少张，避免第一张原图较大时界面长时间没有反馈。
+    sendProgress(job, {
+      phase: 'downloading',
+      completed: 0,
+      failed: 0,
+      active: workerCount,
+      filename: ''
+    });
 
-      sendProgress(job, {
-        phase: 'downloading',
-        current: index + 1,
-        completed,
-        failed,
-        filename
-      });
+    const worker = async () => {
+      while (!job.cancelled) {
+        const index = nextIndex;
+        nextIndex += 1;
+        if (index >= job.urls.length) return;
 
-      try {
-        const fetched = await fetchImageViaOffscreen(url);
-        blobUrl = fetched.blobUrl;
+        const url = job.urls[index];
+        const filename = buildFilename(url, job.artworkId, index);
+        let blobUrl = '';
+        active += 1;
 
-        const downloadId = await chrome.downloads.download({
-          url: blobUrl,
-          filename: `${job.artworkId}/${filename}`,
-          conflictAction: 'overwrite',
-          saveAs: false
-        });
+        try {
+          const fetched = await fetchImageViaOffscreen(url);
+          blobUrl = fetched.blobUrl;
 
-        const outcome = await waitForDownload(downloadId, DOWNLOAD_TIMEOUT_MS);
-        if (!outcome.ok) {
-          throw new Error(mapDownloadError(outcome.error));
+          const downloadId = await chrome.downloads.download({
+            url: blobUrl,
+            filename: `${job.artworkId}/${filename}`,
+            conflictAction: 'overwrite',
+            saveAs: false
+          });
+
+          const outcome = await waitForDownload(downloadId, DOWNLOAD_TIMEOUT_MS);
+          if (!outcome.ok) {
+            throw new Error(mapDownloadError(outcome.error));
+          }
+          completed += 1;
+        } catch (error) {
+          failed += 1;
+          failures.push({
+            filename,
+            error: describeError(error)
+          });
+        } finally {
+          active -= 1;
+          revokeBlobUrl(blobUrl);
         }
-        completed += 1;
-      } catch (error) {
-        failed += 1;
-        failures.push({
-          filename,
-          error: describeError(error)
+
+        sendProgress(job, {
+          phase: 'downloading',
+          completed,
+          failed,
+          active,
+          filename
         });
-      } finally {
-        revokeBlobUrl(blobUrl);
       }
+    };
 
-      sendProgress(job, {
-        phase: 'downloading',
-        current: index + 1,
-        completed,
-        failed,
-        filename
-      });
-
-      // 稍微放慢节奏，避免短时间请求过多。
-      if (index < job.urls.length - 1) await sleep(120);
-    }
+    await Promise.all(
+      Array.from({ length: workerCount }, () => worker())
+    );
 
     sendDone(job, {
       cancelled: Boolean(job.cancelled),

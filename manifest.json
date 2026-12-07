@@ -2,8 +2,8 @@
   "manifest_version": 3,
   "name": "Pixiv 批量下载器",
   "short_name": "Pixiv 批量下载",
-  "version": "1.0.0",
-  "description": "在 Pixiv 作品页一键下载全部插画，自动按作品 ID 创建文件夹并保存。",
+  "version": "1.1.0",
+  "description": "在 Pixiv 作品页一键下载全部原图，自动按作品 ID 创建文件夹并保存。",
   "minimum_chrome_version": "116",
   "permissions": [
     "downloads",
@@ -19,7 +19,7 @@
     "service_worker": "background.js"
   },
   "action": {
-    "default_title": "下载当前 Pixiv 作品的全部插画",
+    "default_title": "下载当前 Pixiv 作品的全部原图",
     "default_icon": {
       "16": "icons/icon16.png",
       "32": "icons/icon32.png",

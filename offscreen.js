@@ -5,7 +5,7 @@
  * Service Worker 本身没有 DOM / URL.createObjectURL，因此需要这个页面。
  */
 
-const FETCH_TIMEOUT_MS = 60_000;
+const FETCH_TIMEOUT_MS = 120_000;
 const ALLOWED_HOSTS = new Set(['i.pximg.net']);
 
 function validateImageUrl(rawUrl) {
